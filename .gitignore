@@ -6,5 +6,5 @@ __pycache__/
 build/
 dist/
 .convertwiki/
-vault/
+/vault/
 config.local.yaml
