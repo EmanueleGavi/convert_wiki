@@ -1,0 +1,78 @@
+# ConvertWiki configuration – copy to <vault>/.convertwiki/config.yaml
+# Secrets can also be provided through environment variables (see README).
+
+host: 127.0.0.1
+port: 8765
+# api_token: change-me            # protects REST API and /mcp (Authorization: Bearer <token>)
+# webhook_secret: change-me       # HMAC secret required on incoming webhooks (/hooks/<action>)
+
+chunking:
+  max_tokens: 512                 # budget per chunk, breadcrumb included
+  min_tokens: 64                  # tiny tails are merged with the previous chunk
+  overlap_tokens: 64              # sentence-aligned overlap between consecutive chunks of a section
+  include_breadcrumb: true        # prepend "Title > Section > Subsection" to embedding_text
+
+# ---------------------------------------------------------------- cloud sync targets
+sync:
+  gdrive:
+    provider: google_drive
+    folder_id: "1AbCdEfGhIjKlMnOp"        # Drive folder id ("root" for My Drive)
+    # shared_drive_id: "0AbCd..."         # for Shared Drives
+    client_id: "xxx.apps.googleusercontent.com"
+    client_secret: "xxx"
+    refresh_token: "1//xxx"               # obtain with: convertwiki sync auth gdrive
+    local_folder: drive                   # vault sub-folder
+    mode: bidirectional                   # pull | push | bidirectional
+    include: ["*"]
+    exclude: ["~$*", "*.tmp"]
+    delete_policy: trash                  # trash | keep | delete
+
+  onedrive:
+    provider: onedrive
+    folder: Documents/Wiki
+    tenant_id: common
+    client_id: "00000000-0000-0000-0000-000000000000"
+    client_secret: "xxx"
+    refresh_token: "xxx"
+    mode: pull
+
+  sharepoint:
+    provider: sharepoint
+    site_hostname: contoso.sharepoint.com
+    site_path: sites/Knowledge
+    library: Documents                    # document library name
+    folder: Procedures
+    tenant_id: "your-tenant-id"
+    client_id: "app-id"
+    client_secret: "app-secret"           # app-only (client credentials) – needs Sites.Read.All / Sites.ReadWrite.All
+    mode: pull
+    keep_originals: true
+
+  zoho:
+    provider: zoho_workdrive
+    folder_id: "abcd1234"                 # team folder / folder resource id
+    data_center: eu                       # com | eu | in | com.au | jp | ca | sa
+    client_id: "1000.XXXX"
+    client_secret: "xxx"
+    refresh_token: "1000.xxx"
+    mode: bidirectional
+
+  nas:
+    provider: local                       # any mounted / desktop-synced folder
+    path: /mnt/share/docs
+    mode: pull
+
+# ---------------------------------------------------------------- external MCP servers (client)
+mcp_servers:
+  filesystem:
+    command: npx
+    args: ["-y", "@modelcontextprotocol/server-filesystem", "/data"]
+  remote:
+    url: https://example.com/mcp
+    headers: {Authorization: "Bearer xxx"}
+
+# ---------------------------------------------------------------- outgoing webhooks
+webhooks:
+  - url: https://hooks.example.com/convertwiki
+    events: ["note.*", "file.converted", "sync.completed"]
+    secret: change-me

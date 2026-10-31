@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ConvertWiki</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/vendor/marked.min.js"></script>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">ConvertWiki</div>
+  <nav class="tabs">
+    <button data-view="editor" class="active">Note</button>
+    <button data-view="graph">Grafo</button>
+    <button data-view="stats">Statistiche</button>
+    <button data-view="import">Importa</button>
+    <button data-view="rag">RAG</button>
+    <button data-view="sync">Sync</button>
+    <button data-view="integrations">MCP &amp; Webhook</button>
+  </nav>
+  <div class="search-wrap">
+    <input id="search" type="search" placeholder="Cerca… (tag:x folder:y &quot;frase&quot; -escludi)" autocomplete="off">
+    <div id="suggest" class="suggest hidden"></div>
+  </div>
+</header>
+
+<div class="layout">
+  <aside class="sidebar">
+    <div class="sidebar-actions">
+      <button id="new-note">+ Nuova nota</button>
+      <button id="reload" title="Ricarica indice">⟳</button>
+    </div>
+    <div id="search-results" class="hidden"></div>
+    <div id="tree" class="tree"></div>
+    <h4>Tag</h4>
+    <div id="tags" class="tags"></div>
+  </aside>
+
+  <main>
+    <!-- editor -->
+    <section id="view-editor" class="view active">
+      <div class="note-header">
+        <input id="note-id" placeholder="percorso/nota" spellcheck="false">
+        <div class="note-actions">
+          <button id="toggle-mode">Modifica</button>
+          <button id="save" class="primary">Salva</button>
+          <button id="rename">Rinomina</button>
+          <button id="delete" class="danger">Elimina</button>
+        </div>
+      </div>
+      <div class="editor-wrap">
+        <textarea id="editor" class="hidden" spellcheck="false"></textarea>
+        <article id="preview" class="markdown"></article>
+        <aside class="note-side">
+          <h4>Backlink</h4><ul id="backlinks"></ul>
+          <h4>Link in uscita</h4><ul id="outlinks"></ul>
+          <h4>Link non risolti</h4><ul id="unresolved"></ul>
+          <h4>Suggerimenti di collegamento</h4><ul id="suggestions"></ul>
+          <h4>Grafo locale</h4><canvas id="local-graph" width="260" height="200"></canvas>
+        </aside>
+      </div>
+    </section>
+
+    <!-- graph -->
+    <section id="view-graph" class="view">
+      <div class="toolbar">
+        <label><input type="checkbox" id="g-tags"> tag</label>
+        <label><input type="checkbox" id="g-unresolved"> non risolti</label>
+        <button id="g-refresh">Aggiorna</button>
+        <button id="build-wiki" class="primary">Costruisci wiki (link + correlati + indici)</button>
+        <span id="graph-info" class="muted"></span>
+      </div>
+      <canvas id="graph"></canvas>
+    </section>
+
+    <!-- stats -->
+    <section id="view-stats" class="view">
+      <div class="toolbar">
+        <label>Periodo <select id="stats-days"><option>7</option><option selected>30</option><option>90</option><option>365</option></select> giorni</label>
+        <button id="stats-refresh">Aggiorna</button>
+        <a href="/api/stats/search/export.csv" class="button">Esporta CSV</a>
+      </div>
+      <div id="kpis" class="kpis"></div>
+      <div class="grid2">
+        <div class="card"><h3>Ricerche al giorno</h3><canvas id="chart-day" height="160"></canvas></div>
+        <div class="card"><h3>Distribuzione oraria</h3><canvas id="chart-hour" height="160"></canvas></div>
+        <div class="card"><h3>Query più frequenti</h3><table id="t-top"></table></div>
+        <div class="card"><h3>Query senza risultati (lacune di contenuto)</h3><table id="t-zero"></table></div>
+        <div class="card"><h3>Query abbandonate (nessun click)</h3><table id="t-abandon"></table></div>
+        <div class="card"><h3>Termini più cercati</h3><table id="t-terms"></table></div>
+        <div class="card"><h3>Note più cliccate</h3><table id="t-clicked"></table></div>
+        <div class="card"><h3>CTR per nota</h3><table id="t-ctr"></table></div>
+        <div class="card"><h3>Note più viste</h3><table id="t-views"></table></div>
+        <div class="card"><h3>Note mai trovate dalla ricerca</h3><table id="t-never"></table></div>
+      </div>
+      <div class="card"><h3>Statistiche del grafo</h3><div id="graph-stats"></div></div>
+    </section>
+
+    <!-- import -->
+    <section id="view-import" class="view">
+      <div class="card">
+        <h3>Converti file in Markdown</h3>
+        <div id="dropzone" class="dropzone">Trascina qui i file (PDF, DOCX, PPTX, XLSX, ODT, HTML, EPUB, RTF, CSV, JSON, XML, EML, IPYNB, immagini, ZIP…) o <label class="link"><input type="file" id="file-input" multiple hidden>sfoglia</label></div>
+        <label>Cartella di destinazione <input id="import-folder" value="imported"></label>
+        <label><input type="checkbox" id="import-preview"> solo anteprima (non salvare)</label>
+        <div class="row"><input id="import-url" placeholder="https://… importa da URL"><button id="import-url-btn">Importa URL</button></div>
+        <div id="import-log" class="log"></div>
+        <pre id="import-preview-out" class="hidden"></pre>
+      </div>
+      <div class="card"><h3>Formati supportati</h3><table id="formats"></table></div>
+    </section>
+
+    <!-- rag -->
+    <section id="view-rag" class="view">
+      <div class="toolbar">
+        <label>Strategia <select id="rag-strategy"><option value="markdown">markdown (strutturale)</option><option value="sentence">frasi</option><option value="fixed">finestra fissa</option></select></label>
+        <label>Max token <input id="rag-max" type="number" value="512" min="32" step="32"></label>
+        <label>Overlap <input id="rag-overlap" type="number" value="64" min="0" step="16"></label>
+        <button id="rag-run">Chunk nota corrente</button>
+        <button id="rag-stats">Statistiche vault</button>
+        <a id="rag-export" class="button" href="/api/rag/export.jsonl">Esporta JSONL</a>
+      </div>
+      <div id="rag-summary" class="kpis"></div>
+      <div id="rag-chunks"></div>
+    </section>
+
+    <!-- sync -->
+    <section id="view-sync" class="view">
+      <div class="card">
+        <h3>Destinazioni di sincronizzazione</h3>
+        <p class="muted">Configura Google Drive, OneDrive/SharePoint e Zoho WorkDrive in <code>.convertwiki/config.yaml</code> (vedi README).</p>
+        <table id="sync-targets"></table>
+      </div>
+      <div class="card"><h3>Storico</h3><div id="sync-history"></div></div>
+    </section>
+
+    <!-- integrations -->
+    <section id="view-integrations" class="view">
+      <div class="grid2">
+        <div class="card">
+          <h3>Webhook in uscita</h3>
+          <div class="row"><input id="wh-url" placeholder="https://endpoint"><input id="wh-events" placeholder="eventi (es. note.*, sync.completed)" value="*"><input id="wh-secret" placeholder="secret HMAC (opzionale)"><button id="wh-add">Aggiungi</button></div>
+          <table id="wh-list"></table>
+          <h4>Ultime consegne</h4><table id="wh-deliveries"></table>
+        </div>
+        <div class="card">
+          <h3>Server MCP esterni</h3>
+          <div class="row"><input id="mcp-name" placeholder="nome"><input id="mcp-target" placeholder="URL http(s) oppure comando stdio"><button id="mcp-add">Aggiungi</button></div>
+          <table id="mcp-list"></table>
+          <div id="mcp-tools"></div>
+          <h3>Server MCP di ConvertWiki</h3>
+          <p class="muted">Endpoint Streamable HTTP: <code id="mcp-endpoint"></code> — stdio: <code>convertwiki mcp --vault PATH</code></p>
+          <table id="mcp-own-tools"></table>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
