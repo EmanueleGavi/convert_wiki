@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,7 @@ from ..integrations import ACTIONS, MCPServer, Webhook, handle_incoming, verify
 from ..integrations.webhooks import SIGNATURE_HEADER, TIMESTAMP_HEADER
 from ..sync import SyncError
 from ..vault import VaultError, build_graph, graph_stats
+from .events import EventBroadcaster
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -79,6 +81,18 @@ class BuildWikiIn(BaseModel):
     moc: str | None = "tag"
 
 
+class VaultCopyIn(BaseModel):
+    folder: str | None = None          # remote folder for the copy (default "ConvertWiki Vault")
+    auto_sync: bool = True
+    interval: int | None = None        # seconds between automatic syncs (min 30)
+    run_now: bool = True
+
+
+class AutoSyncIn(BaseModel):
+    enabled: bool = True
+    interval: int | None = None
+
+
 class ImportUrlIn(BaseModel):
     url: str
     folder: str = "imported"
@@ -89,6 +103,8 @@ def create_api(app: WikiApp) -> FastAPI:
     api = FastAPI(title="ConvertWiki", version=__version__,
                   description="Obsidian-like markdown wiki with MCP, webhooks, conversion, sync, search analytics and RAG chunking")
     mcp = MCPServer(app)
+    broadcaster = EventBroadcaster(app.events)
+    api.state.broadcaster = broadcaster
     api.state.wiki = app
     api.state.mcp = mcp
 
@@ -300,6 +316,57 @@ def create_api(app: WikiApp) -> FastAPI:
     @api.get("/api/sync/history", dependencies=A)
     def sync_history(target: str | None = None, limit: int = 20) -> list[dict[str, Any]]:
         return app.sync.history(target, limit)
+
+    @api.get("/api/sync/status", dependencies=A)
+    def sync_status() -> dict[str, Any]:
+        return app.auto_sync.status()
+
+    def _run_in_background(target: str) -> None:
+        threading.Thread(target=app.auto_sync.run_now, args=(target,), daemon=True, name=f"sync-{target}").start()
+
+    @api.post("/api/sync/{target}/vault-copy", dependencies=A)
+    def enable_vault_copy(target: str, body: VaultCopyIn) -> dict[str, Any]:
+        """Create a copy of the vault in the cloud folder of ``target`` and keep it synchronised automatically."""
+        cfg = app.sync.enable_vault_copy(target, folder=body.folder, auto_sync=body.auto_sync, interval=body.interval)
+        if body.run_now:
+            _run_in_background(target)  # backup + first full copy without blocking the request
+        return {"target": target, "config": cfg, "started": body.run_now}
+
+    @api.delete("/api/sync/{target}/vault-copy", dependencies=A)
+    def disable_vault_copy(target: str) -> dict[str, Any]:
+        return {"target": target, "config": app.sync.disable_vault_copy(target)}
+
+    @api.post("/api/sync/{target}/auto", dependencies=A)
+    def set_auto_sync(target: str, body: AutoSyncIn) -> dict[str, Any]:
+        changes: dict[str, Any] = {"auto_sync": body.enabled}
+        if body.interval:
+            changes["interval"] = max(30, body.interval)
+        cfg = app.sync.update_target(target, **changes)
+        app.auto_sync.next_run.pop(target, None)
+        return {"target": target, "config": cfg}
+
+    # ------------------------------------------------------------ backups
+    @api.get("/api/vault/backups", dependencies=A)
+    def list_backups() -> list[dict[str, Any]]:
+        return app.sync.backups()
+
+    @api.post("/api/vault/backups", dependencies=A)
+    def create_backup(label: str = "manual") -> dict[str, Any]:
+        p = app.sync.backup(label)
+        return {"name": p.name, "size": p.stat().st_size}
+
+    @api.get("/api/vault/backups/{name}", dependencies=A)
+    def download_backup(name: str):
+        p = (app.sync.backup_dir / name).resolve()
+        if p.parent != app.sync.backup_dir.resolve() or not p.is_file():
+            raise HTTPException(404, "backup not found")
+        return FileResponse(p, media_type="application/zip", filename=p.name)
+
+    # ------------------------------------------------------------ live events (web UI auto-refresh)
+    @api.get("/api/events", dependencies=A)
+    async def events(request: Request) -> StreamingResponse:
+        return StreamingResponse(broadcaster.stream(request.is_disconnected), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
     # ------------------------------------------------------------ webhooks
     @api.get("/api/webhooks", dependencies=A)

@@ -10,7 +10,7 @@
 </head>
 <body>
 <header class="topbar">
-  <div class="brand">ConvertWiki</div>
+  <div class="brand">ConvertWiki <span id="live" class="live" title="Aggiornamento in tempo reale">●</span></div>
   <nav class="tabs">
     <button data-view="editor" class="active">Note</button>
     <button data-view="graph">Grafo</button>
@@ -132,6 +132,18 @@
         <h3>Destinazioni di sincronizzazione</h3>
         <p class="muted">Configura Google Drive, OneDrive/SharePoint e Zoho WorkDrive in <code>.convertwiki/config.yaml</code> (vedi README).</p>
         <table id="sync-targets"></table>
+      </div>
+      <div class="card">
+        <h3>Copia del vault nel cloud</h3>
+        <p class="muted">Per Google Drive e OneDrive/SharePoint puoi creare una copia completa del vault (note, documenti convertiti e allegati) in una cartella del cloud.
+          La copia resta sincronizzata in automatico nei due sensi: i documenti caricati nel cloud vengono convertiti e compaiono qui senza ricaricare la pagina,
+          e le modifiche fatte nella web app arrivano nella copia. Prima della prima copia viene salvato un backup locale del vault.</p>
+        <div id="vault-copy"></div>
+      </div>
+      <div class="card">
+        <h3>Backup del vault</h3>
+        <div class="row"><button id="backup-now">Crea backup ora</button></div>
+        <table id="backups"></table>
       </div>
       <div class="card"><h3>Storico</h3><div id="sync-history"></div></div>
     </section>

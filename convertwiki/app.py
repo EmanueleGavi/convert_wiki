@@ -12,7 +12,7 @@ from .integrations.mcp_client import MCPClientManager, tool_result_text
 from .integrations.webhooks import WebhookManager
 from .rag import ChunkerConfig, MarkdownChunker, chunk_stats
 from .search import SearchIndex, SearchService, SearchStats
-from .sync import SyncManager
+from .sync import AutoSyncService, SyncManager
 from .vault import Vault, WikiBuilder
 
 
@@ -29,6 +29,11 @@ class WikiApp:
         self.webhooks = WebhookManager(self.events, self.settings.data_dir / "webhooks.json",
                                        initial=self.settings.webhooks, synchronous=webhook_sync)
         self.mcp_clients = MCPClientManager(self.settings.mcp_servers)
+        self.auto_sync = AutoSyncService(self.sync)
+
+    def start_background(self) -> None:
+        """Start background services (automatic cloud sync). Called by ``serve`` and the desktop launcher."""
+        self.auto_sync.start()
 
     # ------------------------------------------------------------------ helpers shared by API/MCP
     def chunker(self, **overrides: Any) -> MarkdownChunker:
@@ -89,6 +94,7 @@ class WikiApp:
         return base64.b64decode(content_base64)
 
     def close(self) -> None:
+        self.auto_sync.stop()
         self.webhooks.close()
         self.mcp_clients.close_all()
         self.stats.close()

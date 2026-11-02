@@ -67,7 +67,9 @@ def run_desktop(vault: Path | None = None, *, open_browser: bool = True) -> None
             webbrowser.open(url)
 
         threading.Thread(target=_open, daemon=True).start()
-    uvicorn.run(create_api(app), host=settings.host, port=port, log_level="warning")
+    api = create_api(app)
+    app.start_background()  # automatic cloud sync / vault copy
+    uvicorn.run(api, host=settings.host, port=port, log_level="warning")
 
 
 def _utf8_stdio() -> None:

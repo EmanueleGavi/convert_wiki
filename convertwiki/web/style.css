@@ -95,3 +95,9 @@ td, th { border-bottom: 1px solid var(--border); padding: 4px 6px; text-align: l
   .editor-wrap { grid-template-columns: 1fr; }
   #search { width: 180px; }
 }
+.live { font-size: 10px; color: var(--muted); vertical-align: middle; }
+.live.on { color: #10b981; }
+.badge { border-radius: 10px; padding: 0 8px; font-size: 12px; background: var(--accent-soft); color: var(--accent); }
+.badge.off { background: var(--code); color: var(--muted); }
+.copy-target { border: 1px solid var(--border); border-radius: 8px; padding: 10px; margin-bottom: 8px; }
+.copy-target .row label { display: flex; gap: 6px; align-items: center; }
