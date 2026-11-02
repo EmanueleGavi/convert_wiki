@@ -20,7 +20,9 @@ from typing import Any
 import httpx
 
 PROTOCOL_VERSION = "2025-06-18"
-CLIENT_INFO = {"name": "convertwiki", "version": "0.1.0"}
+from .. import __version__
+
+CLIENT_INFO = {"name": "convertwiki", "version": __version__}
 
 
 class MCPError(Exception):

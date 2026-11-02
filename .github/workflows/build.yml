@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Create this tag (e.g. v0.1.0) on the selected commit and publish a release"
+        description: "Create this tag (e.g. v0.2.0) on the selected commit and publish a release"
         required: false
         default: ""
 
@@ -59,6 +59,13 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+      - name: Pick release notes
+        id: notes
+        shell: bash
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          if [ -f "docs/releases/$TAG.md" ]; then echo "path=docs/releases/$TAG.md" >> "$GITHUB_OUTPUT"; else : > /tmp/empty.md; echo "path=/tmp/empty.md" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -69,4 +76,5 @@ jobs:
           tag_name: ${{ inputs.release_tag || github.ref_name }}
           target_commitish: ${{ github.sha }}
           name: ConvertWiki ${{ inputs.release_tag || github.ref_name }}
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
