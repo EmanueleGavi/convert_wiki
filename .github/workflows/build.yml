@@ -1,0 +1,80 @@
+name: Build executables
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Create this tag (e.g. v0.2.0) on the selected commit and publish a release"
+        required: false
+        default: ""
+
+permissions:
+  contents: write   # needed to publish GitHub Releases on tags
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64,   os: ubuntu-22.04 }   # older glibc -> runs on more distros
+          - { name: windows-x86_64, os: windows-latest }
+          - { name: macos-x86_64,   os: macos-15-intel } # Intel
+          - { name: macos-arm64,    os: macos-15 }       # Apple Silicon
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[converters,dev]" pyinstaller==6.22.3
+
+      - name: Run tests
+        run: pytest -q
+
+      - name: Build, smoke-test and archive
+        run: python scripts/build_executable.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: convertwiki-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Pick release notes
+        id: notes
+        shell: bash
+        run: |
+          TAG="${{ inputs.release_tag || github.ref_name }}"
+          if [ -f "docs/releases/$TAG.md" ]; then echo "path=docs/releases/$TAG.md" >> "$GITHUB_OUTPUT"; else : > /tmp/empty.md; echo "path=/tmp/empty.md" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          tag_name: ${{ inputs.release_tag || github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: ConvertWiki ${{ inputs.release_tag || github.ref_name }}
+          body_path: ${{ steps.notes.outputs.path }}
+          generate_release_notes: true

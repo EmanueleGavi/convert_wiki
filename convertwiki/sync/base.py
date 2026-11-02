@@ -6,6 +6,7 @@ import fnmatch
 import hashlib
 import json
 import logging
+import os
 import sqlite3
 import threading
 import time
@@ -251,6 +252,9 @@ class SyncTarget:
     delete_policy: str = "trash"           # trash | keep | delete
     convert: bool = True                   # convert non-markdown files to notes
     keep_originals: bool = False           # also store original binaries under attachments/
+    vault_copy: bool = False               # keep a full two-way copy of the vault in the cloud
+    vault_copy_folder: str = "ConvertWiki Vault"   # remote folder (inside the synced root) holding the copy
+    backup_before_copy: bool = True        # zip the vault locally before the first copy
 
 
 @dataclass
@@ -264,15 +268,24 @@ class SyncReport:
     conflicts: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    copy_uploaded: list[str] = field(default_factory=list)      # vault copy: vault -> cloud
+    copy_downloaded: list[str] = field(default_factory=list)    # vault copy: cloud -> vault
+    copy_deleted: list[str] = field(default_factory=list)
+    backup: str | None = None
+
+    @property
+    def changes(self) -> int:
+        return sum(len(v) for k, v in self.__dict__.items() if isinstance(v, list) and k not in ("skipped", "errors"))
 
     def to_dict(self) -> dict[str, Any]:
         return {k: v for k, v in self.__dict__.items()}
 
 
 class SyncEngine:
-    def __init__(self, vault, state: SyncState) -> None:
+    def __init__(self, vault, state: SyncState, backup_dir: Path | None = None) -> None:
         self.vault = vault
         self.state = state
+        self.backup_dir = backup_dir
 
     def _matches(self, t: SyncTarget, path: str) -> bool:
         name = PurePosixPath(path).name
@@ -293,8 +306,15 @@ class SyncEngine:
         started = time.time()
         report = SyncReport(t.name)
         entries = self.state.entries(t.name)
+        copy_prefix = t.vault_copy_folder.strip("/") + "/"
+        copy_remote: dict[str, RemoteFile] = {}
         try:
-            remote = {f.id: f for f in t.provider.list_files() if self._matches(t, f.path)}
+            remote = {}
+            for f in t.provider.list_files():
+                if f.path.startswith(copy_prefix):
+                    copy_remote[f.path[len(copy_prefix):]] = f   # never treat the copy as source documents
+                elif self._matches(t, f.path):
+                    remote[f.id] = f
         except Exception as e:  # network / auth problems abort the run
             report.errors.append(f"list failed: {e}")
             return report
@@ -303,7 +323,10 @@ class SyncEngine:
         if t.mode in ("pull", "bidirectional"):
             self._pull(t, remote, entries, report, dry_run)
             self._remote_deletions(t, remote, entries, report, dry_run)
-        if t.mode in ("push", "bidirectional"):
+        if t.vault_copy:
+            # the vault copy replaces the plain push: every note (converted ones included) goes to the cloud
+            self._vault_copy(t, copy_remote, report, dry_run)
+        elif t.mode in ("push", "bidirectional"):
             entries = self.state.entries(t.name)
             self._push(t, remote_by_path, entries, report, dry_run)
         if not dry_run:
@@ -451,3 +474,143 @@ class SyncEngine:
                         self.state.remove(t.name, rid)
                     except Exception as ex:
                         report.errors.append(f"delete {e['remote_path']}: {ex}")
+
+    # ---- vault copy -------------------------------------------------------
+    def _local_items(self) -> dict[str, tuple[str, str, Path]]:
+        """rel path -> (kind, checksum, absolute path) for every note and attachment of the vault."""
+        from ..vault.vault import IGNORED_DIRS
+
+        items: dict[str, tuple[str, str, Path]] = {}
+        for n in self.vault.notes():
+            items[f"{n.id}.md"] = ("note", n.checksum, n.path)
+        for dirpath, dirnames, filenames in os.walk(self.vault.root):
+            dirnames[:] = [d for d in dirnames if d not in IGNORED_DIRS and not d.startswith(".")]
+            for fn in filenames:
+                if fn.lower().endswith(".md") or fn.startswith(".") or fn.endswith(".md.tmp"):
+                    continue
+                p = Path(dirpath) / fn
+                rel = p.relative_to(self.vault.root).as_posix()
+                items[rel] = ("file", _file_checksum(p), p)
+        return items
+
+    def _apply_download(self, rel: str, data: bytes) -> tuple[str, Path]:
+        """Write a file coming from the cloud copy into the vault; returns (checksum, path)."""
+        if rel.lower().endswith(".md"):
+            note = self.vault.write(rel[:-3], data.decode("utf-8", errors="replace"))
+            return note.checksum, note.path
+        dest = (self.vault.root / rel).resolve()
+        if self.vault.root not in dest.parents:
+            raise SyncError(f"unsafe path in vault copy: {rel}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        return _file_checksum(dest), dest
+
+    def _vault_copy(self, t: SyncTarget, remote: dict[str, RemoteFile], report: SyncReport, dry_run: bool) -> None:
+        """Two-way sync between the whole vault and ``<root>/<vault_copy_folder>`` in the cloud.
+
+        Local edits win on conflict (the cloud version is kept as a ``(conflict ...)`` note), deletions propagate
+        in both directions according to ``delete_policy``.
+        """
+        key = f"{t.name}#copy"
+        entries = {e["remote_path"]: e for e in self.state.entries(key).values()}
+        if not entries and not dry_run and t.backup_before_copy and self.backup_dir is not None and len(self.vault):
+            report.backup = str(backup_vault(self.vault.root, self.backup_dir, label=f"before-copy-{t.name}"))
+        local = self._local_items()
+        folder = t.vault_copy_folder.strip("/")
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+
+        def upload(rel: str, existing: RemoteFile | None) -> None:
+            kind, checksum, path = local[rel]
+            if dry_run:
+                report.copy_uploaded.append(rel)
+                return
+            rf = t.provider.upload(f"{folder}/{rel}", path.read_bytes(), existing)
+            old = entries.get(rel)
+            if old and old["remote_id"] != rf.id:
+                self.state.remove(key, old["remote_id"])
+            self.state.upsert(key, rf.id, rel, rf.version, rel[:-3] if kind == "note" else None, checksum, kind)
+            report.copy_uploaded.append(rel)
+
+        def download(rel: str, rf: RemoteFile) -> None:
+            if dry_run:
+                report.copy_downloaded.append(rel)
+                return
+            checksum, _ = self._apply_download(rel, t.provider.download(rf))
+            self.state.upsert(key, rf.id, rel, rf.version, rel[:-3] if rel.lower().endswith(".md") else None, checksum,
+                              "note" if rel.lower().endswith(".md") else "file")
+            report.copy_downloaded.append(rel)
+
+        def conflict_copy(rel: str, rf: RemoteFile) -> None:
+            if dry_run or not rel.lower().endswith(".md"):
+                return
+            nid = f"{rel[:-3]} (conflict {t.name} {stamp})"
+            self.vault.write(nid, t.provider.download(rf).decode("utf-8", errors="replace"))
+            report.conflicts.append(nid)
+
+        for rel in sorted(set(local) | set(remote) | set(entries)):
+            L, R, E = local.get(rel), remote.get(rel), entries.get(rel)
+            try:
+                if L and not R:
+                    if E and E["local_checksum"] == L[1] and t.delete_policy != "keep":
+                        report.copy_deleted.append(f"vault:{rel}")       # deleted in the cloud copy
+                        if not dry_run:
+                            if L[0] == "note":
+                                self.vault.delete(rel[:-3], trash=t.delete_policy == "trash")
+                            else:
+                                L[2].unlink(missing_ok=True)
+                            self.state.remove(key, E["remote_id"])
+                    else:
+                        upload(rel, None)
+                elif R and not L:
+                    if E and E["remote_version"] == R.version and t.delete_policy != "keep":
+                        report.copy_deleted.append(f"cloud:{rel}")       # deleted in the vault
+                        if not dry_run:
+                            t.provider.delete(R)
+                            self.state.remove(key, E["remote_id"])
+                    else:
+                        download(rel, R)
+                elif L and R:
+                    local_changed = not E or E["local_checksum"] != L[1]
+                    remote_changed = not E or E["remote_version"] != R.version
+                    if not E:
+                        same = not dry_run and t.provider.download(R) == L[2].read_bytes()
+                        if same:
+                            self.state.upsert(key, R.id, rel, R.version, rel[:-3] if L[0] == "note" else None, L[1], L[0])
+                        else:
+                            conflict_copy(rel, R)
+                            upload(rel, R)
+                    elif local_changed and remote_changed:
+                        conflict_copy(rel, R)
+                        upload(rel, R)
+                    elif local_changed:
+                        upload(rel, R)
+                    elif remote_changed:
+                        download(rel, R)
+                elif E and not dry_run:
+                    self.state.remove(key, E["remote_id"])               # gone on both sides
+            except Exception as e:
+                report.errors.append(f"vault copy {rel}: {e}")
+
+
+def _file_checksum(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def backup_vault(vault_root: Path, backup_dir: Path, label: str = "manual") -> Path:
+    """Zip every note and attachment of the vault (settings, indexes and trash excluded)."""
+    import zipfile
+
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    safe_label = "".join(c if c.isalnum() or c in "-_" else "-" for c in label)
+    target = backup_dir / f"vault-{stamp}-{safe_label}.zip"
+    with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+        for p in sorted(vault_root.rglob("*")):
+            rel = p.relative_to(vault_root)
+            if p.is_file() and not any(part.startswith(".") for part in rel.parts):
+                z.write(p, rel.as_posix())
+    return target

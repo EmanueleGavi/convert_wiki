@@ -28,6 +28,31 @@ convertwiki --vault ~/wiki serve        # http://127.0.0.1:8765
 Requisiti opzionali: `soffice` (LibreOffice) per i formati legacy `.doc/.xls/.ppt/.pages/...`,
 `tesseract` + `pytesseract` per l'OCR di immagini e PDF scansionati, `extract_msg` per `.msg` di Outlook.
 
+## Eseguibili per Windows, macOS e Linux
+
+Non serve installare Python: scarica l'archivio per il tuo sistema dalla pagina **Releases** (versioni
+taggate `v*`) oppure dagli artifact del workflow **Build executables** in GitHub Actions.
+
+| Sistema | File | Avvio |
+| --- | --- | --- |
+| Windows x64 | `convertwiki-<ver>-windows-x86_64.zip` → `convertwiki.exe` | doppio clic |
+| macOS Apple Silicon / Intel | `convertwiki-<ver>-macos-arm64.zip` / `…-macos-x86_64.zip` → `ConvertWiki.app` o `convertwiki` | doppio clic (al primo avvio: clic destro → *Apri*, l'app non è firmata) |
+| Linux x64 | `convertwiki-<ver>-linux-x86_64.tar.gz` → `convertwiki` | `./convertwiki` |
+
+Avviato **senza argomenti** l'eseguibile crea/apre il vault in `Documenti/ConvertWiki` (o `$CONVERTWIKI_VAULT`),
+avvia il server su una porta libera a partire da 8765 e apre il browser. **Con argomenti** si comporta come la CLI:
+`convertwiki.exe convert file.pdf -o out`, `convertwiki --vault D:\wiki mcp` (server MCP stdio per Claude Desktop), ecc.
+
+Per compilare in locale (PyInstaller non fa cross-compilazione: va eseguito su ogni sistema operativo):
+
+```bash
+pip install -e ".[converters,build]"
+python scripts/build_executable.py      # build + smoke test + archivio in dist/
+```
+
+Le dipendenze esterne opzionali (LibreOffice per `.doc/.xls/.ppt`, Tesseract per l'OCR) non sono incluse
+negli eseguibili e vanno installate a parte se servono.
+
 ## Interfaccia web
 
 Editor/anteprima con wikilink cliccabili, callout ed embed; albero cartelle, tag, backlink, link non risolti,
@@ -96,6 +121,34 @@ Comportamento:
   `Nota (conflict <target> <data>)`.
 * **cancellazioni** – `delete_policy: trash | keep | delete` in entrambe le direzioni.
 
+### Copia del vault nel cloud e sync automatico
+
+Se usi i documenti su **Google Drive** o **OneDrive/SharePoint** (funziona anche con Zoho WorkDrive e cartelle
+locali/NAS) puoi creare una **copia completa del vault** in una cartella del cloud (predefinita
+`ConvertWiki Vault`, dentro la cartella sincronizzata). Da quel momento:
+
+* i documenti caricati nel cloud vengono **convertiti automaticamente** (a ogni intervallo, predefinito 300 s) e
+  compaiono nella web app **senza ricaricare la pagina** (aggiornamento live via Server-Sent Events, pallino verde
+  accanto al logo); la nota aperta si aggiorna da sola se non la stai modificando;
+* le note convertite, quelle scritte nella web app e gli allegati finiscono nella copia cloud: una modifica nella
+  web app viene caricata dopo circa 10 s (`push_delay`);
+* le modifiche fatte direttamente sui file `.md` della copia (da un altro PC, dal telefono, da Drive) tornano nel vault;
+* conflitti: vince la versione locale, quella del cloud viene salvata come `Nota (conflict <target> <data>)`;
+  le cancellazioni si propagano nei due sensi secondo `delete_policy` (`trash` predefinito);
+* prima della prima copia viene creato un **backup zip** del vault in `.convertwiki/backups/`.
+
+Attivazione: pannello **Sync → Copia del vault nel cloud → Crea copia del vault**, oppure
+
+```bash
+convertwiki sync copy gdrive --folder "ConvertWiki Vault" --interval 120   # crea la copia e la sincronizza
+convertwiki sync status                                                    # stato dello scheduler
+convertwiki sync watch                                                     # sync automatico senza web app
+convertwiki backup                                                         # backup manuale del vault
+```
+
+oppure in `config.yaml` (`vault_copy: true`, `auto_sync: true`, `interval: 300`, `push_delay: 10`). Le opzioni
+modificate dalla UI/CLI sono salvate in `.convertwiki/sync_overrides.json`, senza riscrivere `config.yaml`.
+
 ### MCP
 
 Configurazione per Claude Desktop / Claude Code:
@@ -142,6 +195,11 @@ Documentazione interattiva su `/docs`.
 | POST | `/api/convert` (multipart), `/api/convert/url` | conversione / import |
 | GET | `/api/rag/chunks`, `/api/rag/export.jsonl`, `/api/rag/stats` | chunk RAG |
 | POST | `/api/sync/{target}` | esegue una sincronizzazione |
+| POST/DELETE | `/api/sync/{target}/vault-copy` | attiva / disattiva la copia del vault nel cloud |
+| POST | `/api/sync/{target}/auto` | attiva / sospende il sync automatico, intervallo |
+| GET | `/api/sync/status` | stato dello scheduler (ultimo/prossimo sync, modifiche in attesa) |
+| GET/POST | `/api/vault/backups` | elenco / creazione backup (download: `/api/vault/backups/{nome}`) |
+| GET | `/api/events` | stream Server-Sent Events per l'aggiornamento live della UI |
 | * | `/api/webhooks…`, `/api/mcp/servers…` | gestione webhook e server MCP esterni |
 
 ## Formato dei chunk RAG

@@ -26,6 +26,11 @@ sync:
     include: ["*"]
     exclude: ["~$*", "*.tmp"]
     delete_policy: trash                  # trash | keep | delete
+    vault_copy: true                      # full two-way copy of the vault in the cloud
+    vault_copy_folder: ConvertWiki Vault  # created inside folder_id
+    auto_sync: true                       # background sync while the web app runs
+    interval: 300                         # seconds between automatic syncs (min 30)
+    push_delay: 10                        # seconds after a local edit before pushing it to the copy
 
   onedrive:
     provider: onedrive
@@ -47,6 +52,8 @@ sync:
     client_secret: "app-secret"           # app-only (client credentials) – needs Sites.Read.All / Sites.ReadWrite.All
     mode: pull
     keep_originals: true
+    vault_copy: true                      # copy of the vault in the SharePoint library
+    auto_sync: true
 
   zoho:
     provider: zoho_workdrive

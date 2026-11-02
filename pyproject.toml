@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "convertwiki"
-version = "0.1.0"
+version = "0.2.0"
 description = "Obsidian-like markdown wiki with MCP/webhook integration, universal file-to-markdown conversion, cloud sync, search analytics and RAG chunking"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -33,10 +33,12 @@ converters = [
 ocr = ["pytesseract>=0.3", "Pillow>=10"]
 tokens = ["tiktoken>=0.6"]
 dev = ["pytest>=8"]
+build = ["pyinstaller>=6.10"]
 all = ["convertwiki[converters,ocr,tokens,dev]"]
 
 [project.scripts]
 convertwiki = "convertwiki.cli:main"
+convertwiki-desktop = "convertwiki.launcher:run_desktop"
 
 [tool.setuptools.packages.find]
 include = ["convertwiki*"]

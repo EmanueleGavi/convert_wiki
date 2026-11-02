@@ -29,7 +29,9 @@ def cmd_serve(args) -> None:
     port = args.port or app.settings.port
     print(f"ConvertWiki on http://{host}:{port}  (vault: {app.vault.root}, {len(app.vault)} notes)", file=sys.stderr)
     print(f"MCP Streamable HTTP endpoint: http://{host}:{port}/mcp", file=sys.stderr)
-    uvicorn.run(create_api(app), host=host, port=port, log_level="info")
+    api = create_api(app)
+    app.start_background()  # automatic cloud sync / vault copy
+    uvicorn.run(api, host=host, port=port, log_level="info")
 
 
 def cmd_mcp(args) -> None:
@@ -138,6 +140,31 @@ def cmd_sync(args) -> None:
         return _print(app.sync.targets())
     if args.action == "history":
         return _print(app.sync.history(args.target))
+    if args.action == "status":
+        return _print(app.auto_sync.status())
+    if args.action == "copy":
+        if not args.target:
+            raise SystemExit("usage: convertwiki sync copy <target> [--folder NAME] [--interval SEC] [--disable]")
+        if args.disable:
+            return _print(app.sync.disable_vault_copy(args.target))
+        _print(app.sync.enable_vault_copy(args.target, folder=args.folder, interval=args.interval))
+        report = app.sync.run(args.target)  # backup + first full copy
+        app.webhooks.flush()
+        return _print(report.to_dict())
+    if args.action == "watch":
+        import time
+
+        print("automatic sync running – Ctrl+C to stop", file=sys.stderr)
+        for name in app.sync.settings.sync or {}:
+            if args.target in (None, name) and not app.sync.config(name).get("auto_sync"):
+                app.sync.update_target(name, auto_sync=True)
+        app.start_background()
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            app.close()
+        return
     if args.action == "auth":
         from .sync.oauth import authorization_url, exchange_code
 
@@ -154,6 +181,13 @@ def cmd_sync(args) -> None:
     reports = [app.sync.run(args.target, dry_run=args.dry_run)] if args.target else app.sync.run_all(dry_run=args.dry_run)
     app.webhooks.flush()
     _print([r.to_dict() for r in reports])
+
+
+def cmd_backup(args) -> None:
+    app = _app(args)
+    if args.list:
+        return _print(app.sync.backups())
+    print(app.sync.backup(args.label))
 
 
 def cmd_mcp_call(args) -> None:
@@ -262,11 +296,19 @@ def build_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_chunk)
 
     s = sub.add_parser("sync", help="cloud sync (Google Drive, OneDrive/SharePoint, Zoho WorkDrive)")
-    s.add_argument("action", choices=["run", "list", "history", "auth"])
+    s.add_argument("action", choices=["run", "list", "history", "auth", "status", "copy", "watch"])
     s.add_argument("target", nargs="?")
+    s.add_argument("--folder", help="copy: remote folder for the vault copy (default 'ConvertWiki Vault')")
+    s.add_argument("--interval", type=int, help="copy: seconds between automatic syncs (min 30)")
+    s.add_argument("--disable", action="store_true", help="copy: stop maintaining the vault copy")
     s.add_argument("--dry-run", action="store_true")
     s.add_argument("--redirect-uri", default="http://localhost:8765/oauth/callback")
     s.set_defaults(func=cmd_sync, sync_hooks=True)
+
+    s = sub.add_parser("backup", help="zip the vault (notes + attachments) into .convertwiki/backups")
+    s.add_argument("--label", default="manual")
+    s.add_argument("--list", action="store_true")
+    s.set_defaults(func=cmd_backup)
 
     s = sub.add_parser("mcp-call", help="list tools or call a tool on an external MCP server")
     s.add_argument("server")

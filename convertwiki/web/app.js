@@ -132,8 +132,8 @@ async function bindPreview() {
 }
 
 /* ------------------------------------------------------------------ notes */
-async function openNote(id) {
-  show("editor");
+async function openNote(id, { stay = false } = {}) {
+  if (!stay) show("editor");
   const n = await api("/api/notes/" + enc(id));
   state.current = n.id;
   $("#note-id").value = n.id;
@@ -371,7 +371,86 @@ async function loadSync() {
     catch (e) { toast("Errore: " + e.message); } finally { b.disabled = false; }
   }));
   const h = await api("/api/sync/history");
-  $("#sync-history").innerHTML = h.map((r) => `<div class="card"><b>${esc(r.target)}</b> · ${new Date(r.started * 1000).toLocaleString()} · scaricati ${r.report.downloaded.length}, convertiti ${r.report.converted.length}, caricati ${r.report.uploaded.length}, conflitti ${r.report.conflicts.length}, errori ${r.report.errors.length}${r.report.errors.length ? `<pre>${esc(r.report.errors.join("\n"))}</pre>` : ""}</div>`).join("") || "<span class='muted'>Nessuna esecuzione</span>";
+  const sum = (r) => ["downloaded", "converted", "uploaded", "copy_uploaded", "copy_downloaded", "copy_deleted", "conflicts"].map((k) => [k, (r[k] || []).length]);
+  const labels = { downloaded: "scaricati", converted: "convertiti", uploaded: "caricati", copy_uploaded: "copia ↑", copy_downloaded: "copia ↓", copy_deleted: "copia ✕", conflicts: "conflitti" };
+  $("#sync-history").innerHTML = h.map((r) => `<div class="card"><b>${esc(r.target)}</b> · ${new Date(r.started * 1000).toLocaleString()} · ${sum(r.report).filter(([, n]) => n).map(([k, n]) => `${labels[k]} ${n}`).join(", ") || "nessuna modifica"}${r.report.backup ? ` · backup creato` : ""}${r.report.errors.length ? ` · <b>errori ${r.report.errors.length}</b><pre>${esc(r.report.errors.join("\n"))}</pre>` : ""}</div>`).join("") || "<span class='muted'>Nessuna esecuzione</span>";
+  await loadVaultCopy();
+  await loadBackups();
+}
+
+const CLOUD_COPY = ["google_drive", "gdrive", "google", "onedrive", "sharepoint", "graph", "zoho_workdrive", "zoho", "workdrive", "local"];
+async function loadVaultCopy() {
+  const st = await api("/api/sync/status");
+  const fmt = (t) => (t ? new Date(t * 1000).toLocaleTimeString() : "—");
+  const entries = Object.entries(st).filter(([, s]) => CLOUD_COPY.includes((s.provider || "").toLowerCase()));
+  $("#vault-copy").innerHTML = entries.map(([name, s]) => `
+    <div class="copy-target">
+      <b>${esc(name)}</b> <span class="muted">${esc(s.provider)}</span>
+      <span class="badge ${s.vault_copy ? "" : "off"}">${s.vault_copy ? "copia attiva" : "nessuna copia"}</span>
+      <span class="badge ${s.auto_sync ? "" : "off"}">${s.auto_sync ? "sync automatico ogni " + s.interval + " s" : "sync manuale"}</span>
+      ${s.running ? '<span class="badge">sincronizzazione in corso…</span>' : ""}
+      <div class="muted">Ultimo sync: ${s.last ? fmt(s.last.finished) + (s.last.ok ? ` (${s.last.changes} modifiche)` : " ✗ " + esc(s.last.errors.join("; "))) : "—"} · prossimo: ${fmt(s.next_run)}${s.pending_local_changes ? " · modifiche locali in attesa" : ""}</div>
+      <div class="row">
+        <label>Cartella nel cloud <input data-copy-folder="${esc(name)}" value="${esc(s.vault_copy_folder)}"></label>
+        <label>Intervallo (s) <input type="number" min="30" step="30" data-copy-interval="${esc(name)}" value="${s.interval}" style="width:90px"></label>
+        ${s.vault_copy
+          ? `<button data-copy-off="${esc(name)}" class="danger">Disattiva copia</button>`
+          : `<button class="primary" data-copy-on="${esc(name)}">Crea copia del vault</button>`}
+        <button data-auto="${esc(name)}" data-enabled="${s.auto_sync ? 0 : 1}">${s.auto_sync ? "Sospendi sync automatico" : "Attiva sync automatico"}</button>
+      </div>
+    </div>`).join("") || "<span class='muted'>Configura prima una destinazione Google Drive o OneDrive/SharePoint.</span>";
+  $$("[data-copy-on]").forEach((b) => b.addEventListener("click", async () => {
+    const name = b.dataset.copyOn;
+    if (!confirm(`Creare una copia completa del vault in "${$(`[data-copy-folder="${name}"]`).value}" su ${name}?\nVerrà prima salvato un backup locale.`)) return;
+    b.disabled = true;
+    try {
+      await api(`/api/sync/${encodeURIComponent(name)}/vault-copy`, { method: "POST", json: { folder: $(`[data-copy-folder="${name}"]`).value, interval: +$(`[data-copy-interval="${name}"]`).value, auto_sync: true, run_now: true } });
+      toast("Copia del vault avviata"); loadSync();
+    } catch (e) { toast("Errore: " + e.message); b.disabled = false; }
+  }));
+  $$("[data-copy-off]").forEach((b) => b.addEventListener("click", async () => {
+    if (!confirm("Interrompere l'aggiornamento della copia nel cloud? I file già copiati restano dove sono.")) return;
+    await api(`/api/sync/${encodeURIComponent(b.dataset.copyOff)}/vault-copy`, { method: "DELETE" }); loadSync();
+  }));
+  $$("[data-auto]").forEach((b) => b.addEventListener("click", async () => {
+    const name = b.dataset.auto;
+    await api(`/api/sync/${encodeURIComponent(name)}/auto`, { method: "POST", json: { enabled: b.dataset.enabled === "1", interval: +$(`[data-copy-interval="${name}"]`).value } });
+    loadSync();
+  }));
+}
+
+async function loadBackups() {
+  const list = await api("/api/vault/backups");
+  const q = TOKEN ? "?token=" + encodeURIComponent(TOKEN) : "";
+  $("#backups").innerHTML = list.length ? `<tr><th>File</th><th>Data</th><th>Dimensione</th></tr>` + list.map((b) => `<tr><td><a class="link" href="/api/vault/backups/${encodeURIComponent(b.name)}${q}">${esc(b.name)}</a></td><td>${new Date(b.created * 1000).toLocaleString()}</td><td>${(b.size / 1024).toFixed(1)} KB</td></tr>`).join("") : "<tr><td class='muted'>Nessun backup</td></tr>";
+}
+$("#backup-now").addEventListener("click", async () => { const r = await api("/api/vault/backups", { method: "POST" }); toast("Backup creato: " + r.name); loadBackups(); });
+
+/* ------------------------------------------------------------------ live updates (Server-Sent Events) */
+let treeTimer = null;
+function connectLive() {
+  if (!window.EventSource) return;
+  const es = new EventSource("/api/events" + (TOKEN ? "?token=" + encodeURIComponent(TOKEN) : ""));
+  es.onopen = () => $("#live").classList.add("on");
+  es.onerror = () => $("#live").classList.remove("on");
+  const refreshTree = () => { clearTimeout(treeTimer); treeTimer = setTimeout(loadTree, 400); };
+  const onNote = (ev) => {
+    const d = JSON.parse(ev.data);
+    refreshTree();
+    // reload the open note when it changed elsewhere (cloud copy, conversion, another tab) unless the user is editing it
+    if (d.id && d.id === state.current && !state.editing) openNote(d.id, { stay: true });
+    if (ev.type === "note.deleted" && d.id === state.current) toast(`"${d.id}" è stata eliminata`);
+  };
+  ["note.created", "note.updated", "note.deleted", "note.renamed"].forEach((t) => es.addEventListener(t, onNote));
+  es.addEventListener("file.converted", (ev) => { const d = JSON.parse(ev.data); toast(`Convertito: ${d.source}`); refreshTree(); });
+  es.addEventListener("sync.completed", (ev) => {
+    const r = JSON.parse(ev.data);
+    const n = ["downloaded", "converted", "uploaded", "copy_uploaded", "copy_downloaded", "copy_deleted", "conflicts"].reduce((a, k) => a + (r[k] || []).length, 0);
+    if (n || r.errors.length) toast(`Sync ${r.target}: ${n} modifiche${r.errors.length ? `, ${r.errors.length} errori` : ""}`);
+    if ($("#view-sync").classList.contains("active")) loadSync();
+  });
+  es.addEventListener("sync.started", () => { if ($("#view-sync").classList.contains("active")) loadVaultCopy(); });
+  es.addEventListener("sync.failed", (ev) => toast("Sync non riuscito: " + JSON.parse(ev.data).error));
 }
 
 /* ------------------------------------------------------------------ integrations */
@@ -415,6 +494,7 @@ $("#mcp-add").addEventListener("click", async () => {
 (async function init() {
   try {
     await loadTree();
+    connectLive();
     const hash = decodeURIComponent(location.hash.slice(1));
     if (hash) openNote(hash);
     else if (state.notes.length) openNote(state.notes[0]);
