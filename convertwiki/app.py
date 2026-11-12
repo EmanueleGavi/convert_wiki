@@ -32,7 +32,7 @@ class WikiApp:
         self.auto_sync = AutoSyncService(self.sync)
 
     def start_background(self) -> None:
-        """Start background services (automatic cloud sync). Called by ``serve`` and the desktop launcher."""
+        """Start background services (automatic cloud sync). Called by ``convertwiki serve``."""
         self.auto_sync.start()
 
     # ------------------------------------------------------------------ helpers shared by API/MCP

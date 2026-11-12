@@ -28,30 +28,19 @@ convertwiki --vault ~/wiki serve        # http://127.0.0.1:8765
 Requisiti opzionali: `soffice` (LibreOffice) per i formati legacy `.doc/.xls/.ppt/.pages/...`,
 `tesseract` + `pytesseract` per l'OCR di immagini e PDF scansionati, `extract_msg` per `.msg` di Outlook.
 
-## Eseguibili per Windows, macOS e Linux
+## Pubblicare la web app
 
-Non serve installare Python: scarica l'archivio per il tuo sistema dalla pagina **Releases** (versioni
-taggate `v*`) oppure dagli artifact del workflow **Build executables** in GitHub Actions.
-
-| Sistema | File | Avvio |
-| --- | --- | --- |
-| Windows x64 | `convertwiki-<ver>-windows-x86_64.zip` → `convertwiki.exe` | doppio clic |
-| macOS Apple Silicon / Intel | `convertwiki-<ver>-macos-arm64.zip` / `…-macos-x86_64.zip` → `ConvertWiki.app` o `convertwiki` | doppio clic (al primo avvio: clic destro → *Apri*, l'app non è firmata) |
-| Linux x64 | `convertwiki-<ver>-linux-x86_64.tar.gz` → `convertwiki` | `./convertwiki` |
-
-Avviato **senza argomenti** l'eseguibile crea/apre il vault in `Documenti/ConvertWiki` (o `$CONVERTWIKI_VAULT`),
-avvia il server su una porta libera a partire da 8765 e apre il browser. **Con argomenti** si comporta come la CLI:
-`convertwiki.exe convert file.pdf -o out`, `convertwiki --vault D:\wiki mcp` (server MCP stdio per Claude Desktop), ecc.
-
-Per compilare in locale (PyInstaller non fa cross-compilazione: va eseguito su ogni sistema operativo):
+ConvertWiki è una web app: il server FastAPI serve interfaccia, API REST, endpoint MCP (`/mcp`) e webhook dalla
+stessa porta. Per renderla raggiungibile da altri dispositivi:
 
 ```bash
-pip install -e ".[converters,build]"
-python scripts/build_executable.py      # build + smoke test + archivio in dist/
+export CONVERTWIKI_API_TOKEN="un-token-lungo-e-casuale"     # obbligatorio se il server è esposto in rete
+convertwiki --vault /srv/wiki serve --host 0.0.0.0 --port 8765
 ```
 
-Le dipendenze esterne opzionali (LibreOffice per `.doc/.xls/.ppt`, Tesseract per l'OCR) non sono incluse
-negli eseguibili e vanno installate a parte se servono.
+Mettilo dietro un reverse proxy HTTPS (nginx, Caddy, Traefik). Per lo stream degli aggiornamenti live
+(`/api/events`) disattiva il buffering del proxy (in nginx `proxy_buffering off;`). Il browser riceve il token
+aprendo una volta `https://<host>/?token=<token>`; viene poi ricordato nel `localStorage`.
 
 ## Interfaccia web
 
